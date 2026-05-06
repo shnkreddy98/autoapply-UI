@@ -11,6 +11,8 @@ import CloseIcon from '@mui/icons-material/Close';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutline';
+import WarningAmberIcon from '@mui/icons-material/WarningAmber';
+import RefreshIcon from '@mui/icons-material/Refresh';
 import axios from 'axios';
 import { getApiUrl } from '../utils/api';
 import { toLocalISODate } from '../utils/dateUtils';
@@ -150,13 +152,38 @@ export default function Workspace() {
         fetchedForDate.filter((f: any) => f.action === 'tailor').map((f: any) => f.url)
       );
 
+      const fetchedByUrl: Record<string, any> = {};
+      fetchedRes.data.forEach((f: any) => { if (f.action === 'tailor') fetchedByUrl[f.url] = f; });
+
       const tailorMap: Record<string, import('../store').TailorJob> = {};
       tailorUrls.forEach((url: string) => {
         const job = jobsMap[url];
-        if (!job) {
-          tailorMap[url] = { status: 'queued' };
-        } else if (job.resume_path) {
+        const fetched = fetchedByUrl[url];
+        const prevDate = fetched?.date_applied
+          ? new Date(fetched.date_applied).toLocaleDateString()
+          : null;
+        if (job?.resume_path) {
           tailorMap[url] = { status: 'done', resumePath: job.resume_path };
+        } else if (fetched?.resume_path) {
+          tailorMap[url] = { status: 'done', resumePath: fetched.resume_path, warning: `Already tailored on ${prevDate}` };
+        } else if (fetched?.date_applied && !fetched?.resume_path) {
+          // Still running (placeholder inserted but tailor not done yet)
+          if (fetched.role === 'Processing') {
+            const ageMs = Date.now() - new Date(fetched.date_applied).getTime();
+            if (ageMs > 30 * 60 * 1000) {
+              tailorMap[url] = { status: 'failed', error: 'Tailor timed out — click retry to re-run' };
+            } else {
+              tailorMap[url] = { status: 'running' };
+            }
+          } else {
+            // Job was processed but screened out / failed (no resume generated)
+            const reason = fetched.role === 'Screened Out'
+              ? `Screened out on ${prevDate}: ${fetched.job_match_summary || ''}`
+              : `Tailor failed on ${prevDate}: ${fetched.job_match_summary || ''}`;
+            tailorMap[url] = { status: 'failed', error: reason, warning: `Processed on ${prevDate}` };
+          }
+        } else if (!job) {
+          tailorMap[url] = { status: 'queued' };
         } else if (job.role === 'Processing') {
           tailorMap[url] = { status: 'running' };
         } else {
@@ -356,6 +383,23 @@ export default function Workspace() {
       });
   };
 
+  const handleRerunTailor = (url: string) => {
+    if (!resumeId) { setError('No resume — upload one in Profile first.'); return; }
+    setTailorJob(url, { status: 'queued' });
+    axios.post(getApiUrl('/tailortojobs'), { urls: [url], resume_id: resumeId, force: true })
+      .then((res) => {
+        const results: Array<{ success: boolean; reason: string | null }> = res.data;
+        setTailorJob(url, { status: results[0]?.success ? 'done' : 'failed', error: results[0]?.reason ?? undefined });
+        loadDateData(selectedDate);
+      })
+      .catch(() => {
+        const jobs = useStore.getState().tailorJobs;
+        if (jobs[url]?.status === 'queued' || jobs[url]?.status === 'running') {
+          setTailorJob(url, { status: 'failed' });
+        }
+      });
+  };
+
   const handleApplyRow = async (url: string) => {
     if (!resumeId) { setError('No resume — upload one in Profile first.'); return; }
     setError('');
@@ -471,7 +515,6 @@ export default function Workspace() {
             <input
               type="date"
               value={selectedDate}
-              max={today}
               onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
               style={{
                 height: 32, padding: '0 8px', fontSize: '0.78rem',
@@ -600,7 +643,25 @@ export default function Workspace() {
                           </IconButton>
                         </Tooltip>
                       ) : (
-                        <StatusCell status={tailor.status as Status} error={tailor.error} />
+                        <>
+                          <StatusCell status={tailor.status as Status} error={tailor.error} />
+                          {(tailor.status === 'done' || tailor.status === 'failed') && (
+                            <Tooltip title="Re-run tailor" placement="top">
+                              <IconButton
+                                size="small"
+                                onClick={() => handleRerunTailor(url)}
+                                sx={{ p: 0.25, color: '#3a3a52', '&:hover': { color: '#6366f1' } }}
+                              >
+                                <RefreshIcon sx={{ fontSize: 13 }} />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                        </>
+                      )}
+                      {tailor?.warning && (
+                        <Tooltip title={tailor.warning} placement="top">
+                          <WarningAmberIcon sx={{ fontSize: 13, color: '#f59e0b' }} />
+                        </Tooltip>
                       )}
                       {tailor?.resumePath && (
                         <Tooltip title="View tailored resume" placement="top">
@@ -628,7 +689,20 @@ export default function Workspace() {
                           </IconButton>
                         </Tooltip>
                       ) : (
-                        <StatusCell status={session.status as Status} error={session.error} />
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <StatusCell status={session.status as Status} error={session.error} />
+                          {session.status === 'failed' && (
+                            <Tooltip title="Retry apply" placement="top">
+                              <IconButton
+                                size="small"
+                                onClick={() => handleApplyRow(url)}
+                                sx={{ p: 0.25, color: '#3a3a52', '&:hover': { color: '#6366f1' } }}
+                              >
+                                <RefreshIcon sx={{ fontSize: 13 }} />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                        </Box>
                       )}
                     </Box>
 

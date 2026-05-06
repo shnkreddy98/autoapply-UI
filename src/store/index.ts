@@ -5,6 +5,7 @@ export interface TailorJob {
   status: 'idle' | 'queued' | 'running' | 'done' | 'failed';
   resumePath?: string;
   error?: string;
+  warning?: string;
 }
 
 export interface ApplySession {
